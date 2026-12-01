@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLS Media Pipeline — Практична робота № 8</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d1117'/%3E%3Cpath d='M11 9l12 7-12 7z' fill='%234cc9f0'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-2: #1c2430;
+    --border: #263041;
+    --text: #e6edf3;
+    --muted: #8b98a9;
+    --accent: #4cc9f0;
+    --accent-2: #f7b32b;
+    --ok: #3fb950;
+    --err: #f85149;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 600px at 20% -10%, #16324a 0%, var(--bg) 55%);
+    color: var(--text);
+    font-family: var(--font);
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 32px 24px 48px; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.3px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 14px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 20px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .player { background: #000; position: relative; }
+  video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 4px rgba(63,185,80,.15); }
+  .state { font-size: 13px; color: var(--muted); font-family: var(--mono); }
+  .badge {
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border);
+    color: var(--accent); background: rgba(76,201,240,.08);
+  }
+  .panel-title {
+    font-size: 12px; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--muted); padding: 14px 16px 0;
+  }
+  .meta { padding: 10px 16px 16px; display: grid; gap: 10px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .row .k { color: var(--muted); }
+  .row .v { font-family: var(--mono); text-align: right; word-break: break-all; }
+  .log { border-top: 1px solid var(--border); max-height: 260px; overflow-y: auto; font-family: var(--mono); font-size: 12px; }
+  .log div { padding: 7px 16px; border-bottom: 1px solid rgba(38,48,65,.6); display: flex; gap: 10px; }
+  .log div:last-child { border-bottom: 0; }
+  .log .t { color: var(--muted); flex: 0 0 62px; }
+  .log .m { color: var(--text); }
+  .log .m.ok { color: var(--ok); }
+  .log .m.err { color: var(--err); }
+  .log .m.warn { color: var(--accent-2); }
+  .hint { color: var(--muted); font-size: 12px; padding: 0 16px 16px; line-height: 1.5; }
+  code { font-family: var(--mono); color: var(--accent); }
+  .progress { height: 3px; background: #000; }
+  .progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .2s; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>HLS <span>Media Pipeline</span></h1>
+    <div class="sub">Практична робота № 8 · асинхронна обробка черг RabbitMQ і потокова роздача відео</div>
+  </header>
+
+  <div class="grid">
+    <section class="card">
+      <div class="player">
+        <video id="video" controls playsinline muted autoplay></video>
+        <div class="progress"><i id="progress"></i></div>
+      </div>
+      <div class="bar">
+        <span class="dot" id="dot"></span>
+        <span class="state" id="state">ініціалізація плеєра…</span>
+        <span class="badge" id="engine">hls.js</span>
+      </div>
+    </section>
+
+    <aside class="card">
+      <div class="panel-title">Потік</div>
+      <div class="meta">
+        <div class="row"><span class="k">Маніфест</span><span class="v">/hls/playlist.m3u8</span></div>
+        <div class="row"><span class="k">Роздільність</span><span class="v" id="res">—</span></div>
+        <div class="row"><span class="k">Тривалість</span><span class="v" id="dur">—</span></div>
+        <div class="row"><span class="k">Сегментів</span><span class="v" id="segs">—</span></div>
+        <div class="row"><span class="k">Завантажено</span><span class="v" id="loaded">0</span></div>
+      </div>
+      <div class="panel-title">Запити до /hls/</div>
+      <div class="log" id="log"></div>
+      <div class="hint">Кожен рядок нижче — окремий HTTP-запит браузера за сегментом. Саме так HLS довантажує відео частинами по 3 секунди.</div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  const video = document.getElementById('video');
+  const stateEl = document.getElementById('state');
+  const dot = document.getElementById('dot');
+  const logEl = document.getElementById('log');
+  const engineEl = document.getElementById('engine');
+  const progressEl = document.getElementById('progress');
+  const loadedEl = document.getElementById('loaded');
+
+  let loadedBytes = 0;
+  let segments = 0;
+
+  video.addEventListener('loadedmetadata', () => {
+    document.getElementById('res').textContent = video.videoWidth + '×' + video.videoHeight;
+  });
+
+  function stamp() {
+    const d = new Date();
+    return d.toTimeString().slice(0, 8);
+  }
+
+  function log(message, cls) {
+    const row = document.createElement('div');
+    row.innerHTML = '<span class="t">' + stamp() + '</span><span class="m ' + (cls || '') + '">' + message + '</span>';
+    logEl.prepend(row);
+    while (logEl.children.length > 40) logEl.lastChild.remove();
+  }
+
+  function setState(text, live) {
+    stateEl.textContent = text;
+    dot.classList.toggle('live', !!live);
+  }
+
+  function fmtBytes(bytes) {
+    if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+    if (bytes > 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return bytes + ' B';
+  }
+
+  function startNative() {
+    engineEl.textContent = 'native HLS';
+    video.src = '/hls/playlist.m3u8';
+    video.addEventListener('loadedmetadata', () => {
+      document.getElementById('dur').textContent = video.duration.toFixed(1) + ' с';
+      document.getElementById('res').textContent = video.videoWidth + '×' + video.videoHeight;
+      setState('відтворення (native HLS)', true);
+      log('native HLS: маніфест завантажено', 'ok');
+    });
+    video.addEventListener('error', () => {
+      setState('помилка відтворення', false);
+      log('помилка відтворення потоку', 'err');
+    });
+    video.play().catch(() => {});
+  }
+
+  function startHls(Hls) {
+    const hls = new Hls({ debug: false });
+    hls.loadSource('/hls/playlist.m3u8');
+    hls.attachMedia(video);
+
+    hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+      setState('відтворення (hls.js)', true);
+      log('MANIFEST_PARSED: ' + data.levels.length + ' рівень(ів)', 'ok');
+      video.play().catch(() => {});
+    });
+
+    hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
+      document.getElementById('dur').textContent = (data.details.totalduration || 0).toFixed(1) + ' с';
+      document.getElementById('segs').textContent = (data.details.fragments || []).length;
+      log('LEVEL_LOADED: плейлист, ' + (data.details.fragments || []).length + ' сегментів', 'warn');
+    });
+
+    hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+      segments += 1;
+      const bytes = (data.frag && data.frag.stats && data.frag.stats.total) || 0;
+      loadedBytes += bytes;
+      loadedEl.textContent = fmtBytes(loadedBytes);
+      log('GET /hls/segment_' + String(segments - 1).padStart(3, '0') + '.ts · ' + fmtBytes(bytes), 'ok');
+    });
+
+    hls.on(Hls.Events.ERROR, (_e, data) => {
+      if (!data.fatal) return;
+      setState('фатальна помилка: ' + data.details, false);
+      log('ERROR: ' + data.details, 'err');
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+      else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      else hls.destroy();
+    });
+
+    video.addEventListener('timeupdate', () => {
+      if (video.duration) progressEl.style.width = (video.currentTime / video.duration * 100) + '%';
+    });
+  }
+
+  function loadScript(src) {    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+
+  (async () => {
+    log('старт плеєра, запит маніфесту /hls/playlist.m3u8');
+    try {
+      await loadScript('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js');
+    } catch (e) {
+      log('CDN недоступний, використовую локальну копію hls.js', 'warn');
+      await loadScript('/static/hls.min.js');
+    }
+    if (window.Hls && window.Hls.isSupported()) {
+      startHls(window.Hls);
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      startNative();
+    } else {
+      setState('браузер не підтримує HLS', false);
+      log('HLS не підтримується цим браузером', 'err');
+    }
+  })();
+</script>
+</body>
+</html>
